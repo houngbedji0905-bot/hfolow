@@ -1,0 +1,38 @@
+name: telesuivi
+description: HFolow — suivi des maladies chroniques (version 1, parcours unique).
+publish_to: 'none'
+# version : nom affiché + numéro de build (à augmenter à chaque envoi sur Google Play)
+version: 1.0.0+1
+
+environment:
+  sdk: '>=3.4.0 <4.0.0'
+
+# Plages larges : la compilation choisit automatiquement la version la plus récente
+# compatible avec la version de Flutter utilisée sur GitHub.
+dependencies:
+  flutter:
+    sdk: flutter
+  firebase_core: '>=3.6.0 <6.0.0'
+  firebase_auth: '>=5.3.1 <8.0.0'
+  cloud_firestore: '>=5.4.4 <8.0.0'
+  flutter_local_notifications: '>=21.0.0 <23.0.0'
+  timezone: '>=0.9.4 <1.0.0'
+  flutter_timezone: '>=3.0.1 <5.0.0'
+  url_launcher: '>=6.3.0 <7.0.0'
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: '>=4.0.0 <7.0.0'
+  flutter_launcher_icons: '>=0.14.0 <1.0.0'
+
+flutter:
+  uses-material-design: true
+
+flutter_launcher_icons:
+  android: true
+  ios: false
+  image_path: "assets/icon/icon.png"
+  adaptive_icon_background: "#047857"
+  adaptive_icon_foreground: "assets/icon/foreground.png"
+  min_sdk_android: 24

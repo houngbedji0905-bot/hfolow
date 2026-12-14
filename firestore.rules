@@ -1,0 +1,57 @@
+rules_version = '2';
+
+// Règles de sécurité HFolow (version 1).
+// Principe : un patient voit ses données ; un soignant voit seulement les patients qui l'ont choisi.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function connecte() { return request.auth != null; }
+    function moi() { return request.auth.uid; }
+    function profil(uid) { return get(/databases/$(database)/documents/users/$(uid)).data; }
+
+    match /users/{uid} {
+      // Lecture : soi-même, son soignant, ou la fiche publique d'un soignant (nom + code).
+      allow read: if connecte() && (
+        uid == moi()
+        || resource.data.get('caregiverId', null) == moi()
+        || resource.data.role == 'soignant'
+      );
+      // Création de son propre profil uniquement.
+      allow create: if connecte() && uid == moi()
+        && request.resource.data.role in ['patient', 'soignant'];
+      // Le patient modifie son profil, sans changer de rôle.
+      allow update: if connecte() && uid == moi()
+        && request.resource.data.role == resource.data.role
+        && request.resource.data.get('code', null) == resource.data.get('code', null);
+      // Le soignant peut seulement refermer l'indicateur d'alerte de son patient.
+      allow update: if connecte() && resource.data.get('caregiverId', null) == moi()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['hasOpenAlert']);
+      // Suppression de son propre compte (exigence Google Play).
+      allow delete: if connecte() && uid == moi();
+    }
+
+    match /plans/{patientId} {
+      allow read: if connecte() && (patientId == moi() || profil(patientId).get('caregiverId', null) == moi());
+      // Seul le soignant choisi par le patient écrit le plan.
+      allow write: if connecte()
+        && profil(moi()).role == 'soignant'
+        && profil(patientId).get('caregiverId', null) == moi()
+        && request.resource.data.caregiverId == moi();
+      // Le patient peut supprimer son plan en supprimant son compte.
+      allow delete: if connecte() && patientId == moi();
+    }
+
+    match /entries/{entryId} {
+      allow read: if connecte() && (resource.data.patientId == moi() || resource.data.caregiverId == moi());
+      // Le patient crée ses envois, adressés à SON soignant.
+      allow create: if connecte()
+        && request.resource.data.patientId == moi()
+        && request.resource.data.caregiverId == profil(moi()).caregiverId;
+      // Le soignant marque seulement une alerte comme traitée.
+      allow update: if connecte() && resource.data.caregiverId == moi()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['handled', 'handledAt']);
+      // Le patient peut supprimer ses envois en supprimant son compte.
+      allow delete: if connecte() && resource.data.patientId == moi();
+    }
+  }
+}
