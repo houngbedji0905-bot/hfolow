@@ -69,10 +69,10 @@ else:
 if "key.properties" not in s:
     if est_kts:
         entete = (
-            "val keystoreProperties = java.util.Properties()\n"
+            "val keystoreProperties = Properties()\n"
             'val keystorePropertiesFile = rootProject.file("key.properties")\n'
             "if (keystorePropertiesFile.exists()) {\n"
-            "    keystoreProperties.load(java.io.FileInputStream(keystorePropertiesFile))\n"
+            "    keystoreProperties.load(FileInputStream(keystorePropertiesFile))\n"
             "}\n\n"
         )
         bloc = (
@@ -116,6 +116,9 @@ if "key.properties" not in s:
         s = re.sub(r"signingConfig\s*=?\s*signingConfigs\.debug", choix, s, count=1)
     s = s.replace("android {", entete + "android {", 1)
     s = s.replace("    buildTypes {", bloc, 1)
+    if est_kts:
+        # « java » désigne l'extension Gradle dans un script .kts : il faut importer les classes.
+        s = "import java.io.FileInputStream\nimport java.util.Properties\n\n" + s
 
 f.write_text(s)
 print("Corrigé :", f)
