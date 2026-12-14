@@ -1,0 +1,40 @@
+# À lancer UNE SEULE FOIS, à la main (onglet Actions › « Créer la clé de publication » › Run workflow).
+# Prérequis : les secrets HFOLOW_KEYSTORE_PASSWORD et HFOLOW_KEY_ALIAS existent déjà dans le dépôt.
+# Résultat : un fichier à télécharger contenant la clé (.jks) et sa version texte (base64).
+# Gardez la clé précieusement (clé USB + nuage) : sans elle, impossible de publier des mises à jour.
+name: Créer la clé de publication
+
+on:
+  workflow_dispatch:
+
+jobs:
+  cle:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Générer la clé
+        env:
+          CLE_MDP: ${{ secrets.HFOLOW_KEYSTORE_PASSWORD }}
+          CLE_ALIAS: ${{ secrets.HFOLOW_KEY_ALIAS }}
+        run: |
+          if [ -z "$CLE_MDP" ] || [ -z "$CLE_ALIAS" ]; then
+            echo "::error::Créez d'abord les secrets HFOLOW_KEYSTORE_PASSWORD et HFOLOW_KEY_ALIAS."
+            exit 1
+          fi
+          keytool -genkeypair -v -keystore upload-keystore.jks -storetype JKS \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -alias "$CLE_ALIAS" -storepass "$CLE_MDP" -keypass "$CLE_MDP" \
+            -dname "CN=HFolow, O=HFolow, L=Laval, ST=Quebec, C=CA"
+          base64 -w 0 upload-keystore.jks > upload-keystore-base64.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hfolow-cle-de-publication
+          path: |
+            upload-keystore.jks
+            upload-keystore-base64.txt
+          retention-days: 1
