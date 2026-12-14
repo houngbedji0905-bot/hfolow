@@ -53,6 +53,16 @@ s = re.sub(r'applicationId\s*=?\s*"[^"]+"', f'applicationId = "{APP_ID}"', s, co
 s = re.sub(r"JavaVersion\.VERSION_(1_8|11)", "JavaVersion.VERSION_17", s)
 s = re.sub(r"jvmTarget\s*=\s*['\"](1\.8|11)['\"]", "jvmTarget = '17'" if not est_kts else 'jvmTarget = "17"', s)
 
+# Kotlin 2.3+ : « kotlinOptions.jvmTarget » est refusé, on passe au bloc compilerOptions
+if re.search(r"kotlinOptions\s*\{", s):
+    s = re.sub(r"\n[ \t]*kotlinOptions\s*\{[^}]*\}[ \t]*\n", "\n", s, count=1)
+    if est_kts:
+        s += ("\nkotlin {\n    compilerOptions {\n"
+              "        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)\n    }\n}\n")
+    else:
+        s += ("\nkotlin {\n    compilerOptions {\n"
+              "        jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17\n    }\n}\n")
+
 # Désugarage
 if est_kts:
     if "isCoreLibraryDesugaringEnabled" not in s:
