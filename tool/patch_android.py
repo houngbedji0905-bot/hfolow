@@ -13,7 +13,7 @@ import sys
 APP_ID = "com.hfolow.app"
 AGP_MIN = (8, 11, 1)
 GRADLE_MIN = (8, 14, 3)
-KOTLIN_MIN = (2, 1, 0)
+KOTLIN_MIN = (2, 3, 0)
 
 
 def version(txt):
