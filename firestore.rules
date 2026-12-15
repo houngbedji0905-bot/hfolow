@@ -1,7 +1,8 @@
 rules_version = '2';
 
-// Règles de sécurité HFolow (version 1).
-// Principe : un patient voit ses données ; un soignant voit seulement les patients qui l'ont choisi.
+// Règles de sécurité HFolow (version 1.1).
+// Principe : un patient voit ses données ; un soignant voit seulement les patients
+// qui ont utilisé un de SES codes ET qu'il a ACCEPTÉS.
 service cloud.firestore {
   match /databases/{database}/documents {
 
@@ -9,49 +10,108 @@ service cloud.firestore {
     function moi() { return request.auth.uid; }
     function profil(uid) { return get(/databases/$(database)/documents/users/$(uid)).data; }
 
+    // Comptes créés avant la version 1.1 : pas de champ linkStatus = déjà acceptés.
+    function accepte(p) { return p.get('linkStatus', 'accepte') == 'accepte'; }
+
+    // Le patient est relié à moi, et j'ai accepté sa demande.
+    function monPatient(patientId) {
+      let p = profil(patientId);
+      return p.get('caregiverId', null) == moi() && accepte(p);
+    }
+
+    // Le code d'invitation utilisé dans la même opération appartient bien à ce soignant
+    // et vient d'être réservé par moi.
+    function invitationValide(code, soignant) {
+      let inv = getAfter(/databases/$(database)/documents/invitations/$(code)).data;
+      return inv.caregiverId == soignant && inv.usedBy == moi();
+    }
+
     match /users/{uid} {
-      // Lecture : soi-même, son soignant, ou la fiche publique d'un soignant (nom + code).
+      // Lecture : soi-même, ou son soignant (y compris pour une demande en attente).
       allow read: if connecte() && (
         uid == moi()
         || resource.data.get('caregiverId', null) == moi()
-        || resource.data.role == 'soignant'
       );
       // Création de son propre profil uniquement.
       allow create: if connecte() && uid == moi()
         && request.resource.data.role in ['patient', 'soignant'];
-      // Le patient modifie son profil, sans changer de rôle.
+      // Mise à jour de son propre profil, sans changer de rôle.
+      // Le lien avec le soignant ne change qu'avec un code d'invitation valide,
+      // et repart toujours « en attente » : le patient ne peut pas s'accepter lui-même.
       allow update: if connecte() && uid == moi()
         && request.resource.data.role == resource.data.role
-        && request.resource.data.get('code', null) == resource.data.get('code', null);
-      // Le soignant peut seulement refermer l'indicateur d'alerte de son patient.
+        && request.resource.data.get('code', null) == resource.data.get('code', null)
+        && (
+          (request.resource.data.get('caregiverId', null) == resource.data.get('caregiverId', null)
+            && request.resource.data.get('linkStatus', null) == resource.data.get('linkStatus', null))
+          || (request.resource.data.get('linkStatus', null) == 'en_attente'
+            && invitationValide(request.resource.data.inviteCode, request.resource.data.caregiverId))
+        );
+      // Le soignant peut : refermer l'indicateur d'alerte de son patient,
+      // et accepter ou refuser une demande en attente.
       allow update: if connecte() && resource.data.get('caregiverId', null) == moi()
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['hasOpenAlert']);
+        && request.resource.data.diff(resource.data).affectedKeys()
+             .hasOnly(['hasOpenAlert', 'linkStatus', 'linkDecidedAt'])
+        && (
+          request.resource.data.get('linkStatus', null) == resource.data.get('linkStatus', null)
+          || (resource.data.get('linkStatus', null) == 'en_attente'
+            && request.resource.data.linkStatus in ['accepte', 'refuse'])
+        );
       // Suppression de son propre compte (exigence Google Play).
       allow delete: if connecte() && uid == moi();
     }
 
+    match /invitations/{code} {
+      // Un code se lit seulement si on le connaît (pas de liste de tous les codes).
+      allow get: if connecte();
+      allow list: if connecte() && resource.data.caregiverId == moi();
+      // Seul un soignant crée ses codes, valables au plus 8 jours.
+      allow create: if connecte()
+        && profil(moi()).role == 'soignant'
+        && request.resource.data.caregiverId == moi()
+        && request.resource.data.usedBy == null
+        && request.resource.data.expiresAt <= request.time + duration.value(8, 'd');
+      // Un patient réserve un code libre et non expiré, pour lui seul.
+      allow update: if connecte()
+        && resource.data.usedBy == null
+        && resource.data.expiresAt > request.time
+        && request.resource.data.usedBy == moi()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['usedBy', 'usedAt'])
+        && profil(moi()).role == 'patient';
+      allow delete: if connecte() && resource.data.caregiverId == moi();
+    }
+
     match /plans/{patientId} {
-      allow read: if connecte() && (patientId == moi() || profil(patientId).get('caregiverId', null) == moi());
-      // Seul le soignant choisi par le patient écrit le plan.
+      allow read: if connecte() && (patientId == moi() || monPatient(patientId));
+      // Seul le soignant choisi ET accepté écrit le plan.
       allow write: if connecte()
         && profil(moi()).role == 'soignant'
-        && profil(patientId).get('caregiverId', null) == moi()
+        && monPatient(patientId)
         && request.resource.data.caregiverId == moi();
       // Le patient peut supprimer son plan en supprimant son compte.
       allow delete: if connecte() && patientId == moi();
     }
 
     match /entries/{entryId} {
+      // (Un patient en attente n'a encore aucun envoi : seuls les acceptés peuvent en créer.)
       allow read: if connecte() && (resource.data.patientId == moi() || resource.data.caregiverId == moi());
-      // Le patient crée ses envois, adressés à SON soignant.
+      // Le patient crée ses envois, adressés à SON soignant, une fois la demande acceptée.
       allow create: if connecte()
         && request.resource.data.patientId == moi()
-        && request.resource.data.caregiverId == profil(moi()).caregiverId;
+        && request.resource.data.caregiverId == profil(moi()).caregiverId
+        && accepte(profil(moi()));
       // Le soignant marque seulement une alerte comme traitée.
       allow update: if connecte() && resource.data.caregiverId == moi()
+        && monPatient(resource.data.patientId)
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['handled', 'handledAt']);
       // Le patient peut supprimer ses envois en supprimant son compte.
       allow delete: if connecte() && resource.data.patientId == moi();
+    }
+
+    // Boîtes de médicaments, pour le rappel de renouvellement.
+    match /stocks/{patientId}/meds/{medId} {
+      allow read: if connecte() && (patientId == moi() || monPatient(patientId));
+      allow write: if connecte() && patientId == moi();
     }
   }
 }
