@@ -41,23 +41,63 @@ class Db {
     return List.generate(6, (_) => lettres[r.nextInt(lettres.length)]).join();
   }
 
-  /// Relie un patient à son soignant grâce au code du soignant.
-  /// Renvoie le nom du soignant, ou null si le code est inconnu.
-  static Future<String?> linkCaregiver(String patientUid, String code) async {
-    final q = await users
-        .where('role', isEqualTo: 'soignant')
-        .where('code', isEqualTo: code.trim().toUpperCase())
-        .limit(1)
-        .get();
-    if (q.docs.isEmpty) return null;
-    final soignant = q.docs.first;
-    await users.doc(patientUid).update({
-      'caregiverId': soignant.id,
-      'caregiverName': soignant.data()['name'],
+  // ---------- Invitations (version 1.1) ----------
+  // Le soignant crée un code par patient, valable 7 jours et utilisable une seule fois.
+  // Le patient saisit ce code : sa demande reste « en attente » jusqu'à ce que le soignant l'accepte.
+
+  static CollectionReference<Map<String, dynamic>> get invitations => _fs.collection('invitations');
+
+  /// Crée un nouveau code d'invitation pour le soignant. Renvoie le code.
+  static Future<String> creerInvitation(String caregiverId, String caregiverName) async {
+    for (var essai = 0; essai < 5; essai++) {
+      final code = _nouveauCode();
+      final ref = invitations.doc(code);
+      final existe = await ref.get();
+      if (existe.exists) continue;
+      await ref.set({
+        'caregiverId': caregiverId,
+        'caregiverName': caregiverName,
+        'createdAt': FieldValue.serverTimestamp(),
+        'expiresAt': Timestamp.fromDate(DateTime.now().add(dureeInvitation)),
+        'usedBy': null,
+      });
+      return code;
+    }
+    throw StateError('Impossible de créer un code. Réessayez.');
+  }
+
+  /// Le patient utilise un code d'invitation.
+  /// Renvoie null si tout va bien, sinon un message à afficher.
+  static Future<String?> utiliserInvitation(String patientUid, String saisie) async {
+    final code = saisie.trim().toUpperCase();
+    if (code.length != 6) return 'Le code compte 6 caractères.';
+    final ref = invitations.doc(code);
+    final snap = await ref.get();
+    final inv = snap.data();
+    if (inv == null) return 'Code inconnu. Vérifiez-le auprès de votre soignant.';
+    final expire = (inv['expiresAt'] as Timestamp?)?.toDate() ?? DateTime(2000);
+    if (!invitationUtilisable(expireLe: expire, utiliseePar: inv['usedBy'])) {
+      return 'Ce code a expiré ou a déjà servi. Demandez un nouveau code à votre soignant.';
+    }
+    final lot = _fs.batch();
+    lot.update(ref, {'usedBy': patientUid, 'usedAt': FieldValue.serverTimestamp()});
+    lot.update(users.doc(patientUid), {
+      'caregiverId': inv['caregiverId'],
+      'caregiverName': inv['caregiverName'],
+      'inviteCode': code,
+      'linkStatus': 'en_attente',
       'consentAt': FieldValue.serverTimestamp(),
     });
-    return soignant.data()['name'] as String?;
+    await lot.commit();
+    return null;
   }
+
+  /// Le soignant accepte ou refuse la demande d'un patient.
+  static Future<void> deciderDemande(String patientUid, bool accepter) =>
+      users.doc(patientUid).update({
+        'linkStatus': accepter ? 'accepte' : 'refuse',
+        'linkDecidedAt': FieldValue.serverTimestamp(),
+      });
 
   // ---------- Plan ----------
 
@@ -109,8 +149,40 @@ class Db {
     final maj = <String, dynamic>{'lastEntryAt': FieldValue.serverTimestamp()};
     if (alertReasons.isNotEmpty) maj['hasOpenAlert'] = true;
     batch.update(users.doc(patientUid), maj);
+    // Chaque prise confirmée est comptée pour le rappel de renouvellement.
+    if (status == 'pris' && !item.isMesure) {
+      batch.set(stockRef(patientUid, item.label), {'prisesDepuis': FieldValue.increment(1)},
+          SetOptions(merge: true));
+    }
     await batch.commit();
   }
+
+  // ---------- Boîtes de médicaments (version 1.1) ----------
+
+  static DocumentReference<Map<String, dynamic>> stockRef(String patientUid, String label) =>
+      _fs.collection('stocks').doc(patientUid).collection('meds').doc(cleMedicament(label));
+
+  static Stream<Map<String, Map<String, dynamic>>> stocks(String patientUid) => _fs
+      .collection('stocks')
+      .doc(patientUid)
+      .collection('meds')
+      .snapshots()
+      .map((s) => {for (final d in s.docs) d.id: d.data()});
+
+  /// Le patient indique le nombre de comprimés de sa nouvelle boîte.
+  static Future<void> indiquerBoite(String patientUid, String label, int comprimes, int parPrise) =>
+      stockRef(patientUid, label).set({
+        'label': label,
+        'initial': comprimes,
+        'parPrise': parPrise,
+        'prisesDepuis': 0,
+        'majLe': FieldValue.serverTimestamp(),
+        'alerteLe': null,
+      });
+
+  /// Note le jour où le rappel de renouvellement a été montré (au plus une fois par jour).
+  static Future<void> noterAlerteStock(String patientUid, String label) =>
+      stockRef(patientUid, label).set({'alerteLe': jourDe(DateTime.now())}, SetOptions(merge: true));
 
   /// Suppression définitive des données de l'utilisateur (exigence Google Play).
   static Future<void> deleteMyData(String uid, String role) async {
@@ -125,12 +197,17 @@ class Db {
         await lot.commit();
       }
       await plans.doc(uid).delete();
+      final boites = await _fs.collection('stocks').doc(uid).collection('meds').get();
+      for (final b in boites.docs) {
+        await b.reference.delete();
+      }
     }
     await users.doc(uid).delete();
   }
 
   // ---------- Côté soignant ----------
 
+  /// Tous les profils liés au soignant (acceptés, en attente ou refusés) ; l'écran les trie.
   static Stream<List<QueryDocumentSnapshot<Map<String, dynamic>>>> myPatients(String caregiverId) =>
       users.where('caregiverId', isEqualTo: caregiverId).snapshots().map((s) => s.docs);
 
