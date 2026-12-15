@@ -52,11 +52,12 @@ class _PatientTodayState extends State<PatientToday> {
   /// Bouton « Pris », « Pas pris » ou « +15 min » touché dans la notification.
   Future<void> _traiterNotification(
       NotificationResponse r, CarePlan plan, Map<String, String> statut, bool questionsDejaPosees) async {
-    PlanItem? item;
+    PlanItem? trouve;
     for (final i in plan.items) {
-      if (i.id == r.payload) item = i;
+      if (i.id == r.payload) trouve = i;
     }
-    if (item == null) return;
+    if (trouve == null) return;
+    final PlanItem item = trouve;
     final messager = ScaffoldMessenger.of(context);
     final navigateur = Navigator.of(context);
     if (statut.containsKey(item.id)) {
