@@ -4,6 +4,7 @@ import '../models.dart';
 import '../safety.dart';
 import '../services/db.dart';
 import '../services/reminders.dart';
+import '../services/voix.dart';
 import '../theme.dart';
 
 /// LE parcours patient, en 3 étapes :
@@ -19,6 +20,10 @@ class CheckInScreen extends StatefulWidget {
   final List<Question> questions;
   final bool questionsDejaPosees;
 
+  /// Réponse déjà donnée depuis la notification (« pris » ou « pas_pris ») :
+  /// l'écran s'ouvre directement sur les questions du soignant.
+  final String? statutInitial;
+
   const CheckInScreen({
     super.key,
     required this.uid,
@@ -27,6 +32,7 @@ class CheckInScreen extends StatefulWidget {
     required this.item,
     required this.questions,
     required this.questionsDejaPosees,
+    this.statutInitial,
   });
 
   @override
@@ -43,6 +49,29 @@ class _CheckInScreenState extends State<CheckInScreen> {
   bool _alerte = false;
 
   List<Question> get _questions => widget.questionsDejaPosees ? const [] : widget.questions;
+
+  @override
+  void initState() {
+    super.initState();
+    final s = widget.statutInitial;
+    if (s != null) {
+      _statut = s;
+      _etape = 2;
+      if (_questions.isEmpty) {
+        WidgetsBinding.instance.addPostFrameCallback((_) => _envoyer());
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    Voix.arreter();
+    _champValeur.dispose();
+    super.dispose();
+  }
+
+  String get _texteRappel =>
+      widget.item.isMesure ? 'Notez votre mesure : ${widget.item.label}' : 'Prenez : ${widget.item.label}';
 
   void _choisirStatut(String s) {
     setState(() {
@@ -165,7 +194,8 @@ class _CheckInScreenState extends State<CheckInScreen> {
             style: const TextStyle(fontSize: 15, color: Couleurs.texteDoux)),
         const SizedBox(height: 6),
         Text(it.label, style: const TextStyle(fontSize: 26, fontWeight: FontWeight.w600)),
-        const SizedBox(height: 28),
+        Align(alignment: Alignment.centerLeft, child: BoutonEcouter(texte: _texteRappel)),
+        const SizedBox(height: 16),
         if (!it.isMesure) ...[
           FilledButton(onPressed: () => _choisirStatut('pris'), child: const Text('Pris')),
           const SizedBox(height: 10),
@@ -196,7 +226,14 @@ class _CheckInScreenState extends State<CheckInScreen> {
         const SizedBox(height: 4),
         const Text('Vos réponses lui sont envoyées.',
             style: TextStyle(fontSize: 15, color: Couleurs.texteDoux)),
-        const SizedBox(height: 16),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: BoutonEcouter(
+            texte: _questions.map((q) => q.text).join('. '),
+            libelle: 'Écouter les questions',
+          ),
+        ),
+        const SizedBox(height: 8),
         Expanded(
           child: ListView(
             children: [
@@ -211,8 +248,21 @@ class _CheckInScreenState extends State<CheckInScreen> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        Text(q.text, style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w500)),
-                        const SizedBox(height: 12),
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Expanded(
+                              child: Text(q.text,
+                                  style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w500)),
+                            ),
+                            IconButton(
+                              tooltip: 'Écouter',
+                              onPressed: () => Voix.lire(q.text),
+                              icon: const Icon(Icons.volume_up_outlined),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 8),
                         SegmentedButton<String>(
                           emptySelectionAllowed: true,
                           showSelectedIcon: false,
@@ -265,6 +315,11 @@ class _CheckInScreenState extends State<CheckInScreen> {
           _alerte ? PhrasesFigees.transmise(widget.urgence) : PhrasesFigees.envoye(widget.urgence),
           textAlign: TextAlign.center,
           style: const TextStyle(fontSize: 15, color: Couleurs.texteDoux),
+        ),
+        Center(
+          child: BoutonEcouter(
+            texte: 'C\'est envoyé. ${_alerte ? PhrasesFigees.transmise(widget.urgence) : PhrasesFigees.envoye(widget.urgence)}',
+          ),
         ),
         const Spacer(),
         FilledButton(

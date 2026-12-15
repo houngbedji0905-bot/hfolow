@@ -1,6 +1,9 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 
+import 'package:flutter/services.dart';
+
+import '../models.dart';
 import '../services/db.dart';
 import '../theme.dart';
 import 'caregiver_patient.dart';
@@ -35,7 +38,10 @@ class CaregiverHome extends StatelessWidget {
           child: StreamBuilder<List<QueryDocumentSnapshot<Map<String, dynamic>>>>(
             stream: Db.myPatients(uid),
             builder: (context, snap) {
-              final patients = [...?snap.data]
+              final tous = [...?snap.data];
+              final demandes =
+                  tous.where((d) => statutLien(d.data()) == 'en_attente').toList();
+              final patients = tous.where((d) => statutLien(d.data()) == 'accepte').toList()
                 ..sort((a, b) => _rang(a.data()).compareTo(_rang(b.data())));
               return ListView(
                 padding: const EdgeInsets.all(20),
@@ -48,23 +54,33 @@ class CaregiverHome extends StatelessWidget {
                       children: [
                         const Icon(Icons.vpn_key_outlined, color: Couleurs.vert),
                         const SizedBox(width: 12),
-                        Expanded(
-                          child: Text.rich(TextSpan(children: [
-                            const TextSpan(text: 'Votre code à donner aux patients : '),
-                            TextSpan(
-                                text: '${profil['code'] ?? '—'}',
-                                style: const TextStyle(
-                                    fontWeight: FontWeight.w700, letterSpacing: 2)),
-                          ])),
+                        const Expanded(
+                          child: Text('Un code par patient, valable 7 jours, '
+                              'utilisable une seule fois.'),
+                        ),
+                        const SizedBox(width: 8),
+                        FilledButton(
+                          onPressed: () => _inviter(context),
+                          child: const Text('Inviter un patient'),
                         ),
                       ],
                     ),
                   ),
                   const SizedBox(height: 16),
+                  if (demandes.isNotEmpty) ...[
+                    const Text('Demandes en attente',
+                        style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600)),
+                    const SizedBox(height: 8),
+                    for (final d in demandes) _LigneDemande(doc: d),
+                    const SizedBox(height: 16),
+                    const Text('Mes patients',
+                        style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600)),
+                    const SizedBox(height: 8),
+                  ],
                   if (snap.hasData && patients.isEmpty)
                     const Padding(
                       padding: EdgeInsets.all(24),
-                      child: Text('Aucun patient pour l\'instant. Donnez-leur votre code.',
+                      child: Text('Aucun patient pour l\'instant. Touchez « Inviter un patient ».',
                           textAlign: TextAlign.center,
                           style: TextStyle(color: Couleurs.texteDoux)),
                     ),
@@ -73,6 +89,90 @@ class CaregiverHome extends StatelessWidget {
               );
             },
           ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _inviter(BuildContext context) async {
+    String code;
+    try {
+      code = await Db.creerInvitation(uid, (profil['name'] as String?) ?? 'Votre soignant');
+    } catch (_) {
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('Le code n\'a pas pu être créé. Vérifiez votre connexion.')));
+      return;
+    }
+    if (!context.mounted) return;
+    final fin = DateTime.now().add(dureeInvitation);
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Code pour votre patient'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            SelectableText(code,
+                style: const TextStyle(fontSize: 34, fontWeight: FontWeight.w700, letterSpacing: 6)),
+            const SizedBox(height: 12),
+            Text(
+              'Valable jusqu\'au ${fin.day}/${fin.month}/${fin.year}, pour un seul patient. '
+              'Vous devrez accepter sa demande avant de voir ses données.',
+              textAlign: TextAlign.center,
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Clipboard.setData(ClipboardData(text: code)),
+            child: const Text('Copier'),
+          ),
+          FilledButton(onPressed: () => Navigator.of(ctx).pop(), child: const Text('Fermer')),
+        ],
+      ),
+    );
+  }
+}
+
+/// Un patient a utilisé un code : le soignant accepte ou refuse.
+class _LigneDemande extends StatelessWidget {
+  final QueryDocumentSnapshot<Map<String, dynamic>> doc;
+  const _LigneDemande({required this.doc});
+
+  @override
+  Widget build(BuildContext context) {
+    final d = doc.data();
+    return Card(
+      elevation: 0,
+      color: Couleurs.orangePale,
+      margin: const EdgeInsets.only(bottom: 8),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Row(
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('${d['name'] ?? 'Patient'}',
+                      style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
+                  Text('Code utilisé : ${d['inviteCode'] ?? '—'}',
+                      style: const TextStyle(color: Couleurs.texteDoux)),
+                ],
+              ),
+            ),
+            TextButton(
+              onPressed: () => Db.deciderDemande(doc.id, false),
+              child: const Text('Refuser'),
+            ),
+            const SizedBox(width: 4),
+            FilledButton(
+              onPressed: () => Db.deciderDemande(doc.id, true),
+              child: const Text('Accepter'),
+            ),
+          ],
         ),
       ),
     );
