@@ -1,6 +1,8 @@
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 
+import 'models.dart';
+import 'screens/attente.dart';
 import 'screens/caregiver_home.dart';
 import 'screens/link_caregiver.dart';
 import 'screens/login.dart';
@@ -43,8 +45,12 @@ class AuthGate extends StatelessWidget {
             if (data['role'] == 'soignant') {
               return CaregiverHome(uid: user.uid, profil: data);
             }
-            if (data['caregiverId'] == null) return LinkCaregiverScreen(uid: user.uid);
-            return PatientToday(uid: user.uid, profil: data);
+            return switch (statutLien(data)) {
+              'aucun' => LinkCaregiverScreen(uid: user.uid),
+              'refuse' => LinkCaregiverScreen(uid: user.uid, refusPar: data['caregiverName'] as String?),
+              'en_attente' => AttenteScreen(uid: user.uid, profil: data),
+              _ => PatientToday(uid: user.uid, profil: data),
+            };
           },
         );
       },
